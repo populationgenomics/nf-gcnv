@@ -35,6 +35,8 @@ Terms are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions are recorded in [a
 | a missing CRAM raises when the run is planned                                                 | a cohort SG that has no CRAM, or isn't an exome, fails the sample sheet                                       |
 | one failure stops the whole run                                                               | a failed cohort is dropped after one retry, and the cross-cohort outputs are held back                        |
 | `force_stages`, `check_expected_outputs`                                                      | no force: an output is redone by deleting it and its analysis (ADR 0001)                                      |
+| QC status: an SG with no (passing) non-reference segments gets an empty count, so `EXCESSIVE_*` | counts start at 0, so such an SG is `PASS`                                                                  |
+| cohort merge in Metamist's SG order                                                           | in sorted SG order, as every other per-cohort step                                                            |
 
 ## Scope of a run
 
@@ -73,6 +75,7 @@ There is no `sequencing_type`: gCNV is exome-only. Genomes get their CNVs from G
 --cohorts ─ BUILD_SAMPLESHEET ─▶ samplesheet.tsv (one row per SG of a cohort to train)
                                  cohorts.tsv     (one row per cohort: train or done)
                                  datasets.tsv    (one row per dataset)
+                                 multicohort.tsv (the cohort hash, and its multi-cohort VCF)
                                          │
                                          ▼
                                      PREFLIGHT ─ any per-cohort or per-SG output exists ─▶ fail
@@ -106,13 +109,12 @@ There is no `sequencing_type`: gCNV is exome-only. Genomes get their CNVs from G
 ### 1. Sample sheet (`BUILD_SAMPLESHEET`, `bin/build_samplesheet.py`)
 
 - One GraphQL query covering the cohorts and their SGs. For each cohort it fetches the cohort's project, and its
-  active `gcnv_cohort_vcf` analyses. For each SG it fetches:
-  - the sample's project and participant;
-  - the participant's family, parents and reported sex, for the pedigree;
-  - the SG's active `cram` analyses.
-
-  The same query fetches the analysis dataset's active `cnv` analyses, and every involved project's active
-  `single_dataset_cnv` analyses.
+  analyses (`cohort.analyses` takes no filters, so active, completed `gcnv_cohort_vcf`s are picked in Python). For
+  each SG it fetches the sample's project and participant, and the SG's active `cram` analyses.
+- Then one query per involved project (every SG's project, and the analysis dataset's): its pedigree
+  (`pedigree(replaceWithFamilyExternalIds: false)`, as cpg-flow reads it), and its active `cnv` and
+  `single_dataset_cnv` analyses. Metamist's GraphQL has no parents on a participant, only in a project's pedigree,
+  so the pedigree (family, parents, sex, affected) can't come through the first query.
 - **These fail the run.** Errors are collected and reported together.
   - A cohort that's missing, inactive or empty, or isn't in `cohort_captures`.
   - Two cohorts that share an SG.
@@ -141,13 +143,16 @@ There is no `sequencing_type`: gCNV is exome-only. Genomes get their CNVs from G
   - the dataset's SG IDs;
   - whether an active `single_dataset_cnv` with the run's `cohort_hash` exists.
 
-  The sheet also records whether an active `cnv` with that `cohort_hash` exists in the analysis dataset. If a
-  multi-cohort VCF or a dataset CNV VCF exists at its hash path but has no analysis, the run fails, and the error
-  asks for the file to be registered or deleted by hand.
+- `multicohort.tsv` has one row: the cohort hash, the cohorts, whether an active `cnv` with that `cohort_hash`
+  exists in the analysis dataset, and if so its VCF (which must exist). If a multi-cohort VCF or a dataset CNV VCF
+  exists at its hash path but has no analysis, the run fails, and the error asks for the file to be registered or
+  deleted by hand.
 - Existence checks use `cpg_utils`' directory-cached `exists`, as nf-combine does.
 
 Sample sheet columns: `cohort_id, cohort_project, capture, sg_id, dataset, cram, cram_ref, counts_exist, family,
-father, mother, sex, phenotype`.
+father, mother, sex, phenotype`. `datasets.tsv`: `dataset, sg_ids` (comma-separated)`, registered`.
+`multicohort.tsv`: `cohort_hash, cohorts, registered, vcf`. `cohort_project` and `dataset` are dataset names,
+without `-test`.
 
 ### 2. Pre-flight (`PREFLIGHT`, `exec:`)
 
@@ -192,7 +197,9 @@ The same as cpg-flow-gcnv's stages from `PrepareIntervals` to `FastCombineGCNVs`
 10. **Merge the cohort:** `bcftools merge -m all -0` over every SG's recalculated segments VCF (passed through for a
     one-SG cohort), then `norm -m -any`, then `update_vcf_attributes.py` (SVLEN, END, and `CNV_<chrom>_<start>_<end>_<alt>`
     IDs; reference-only rows dropped), then bgzip and index. The result is the **cohort VCF**. `-0` is kept here:
-    every SG in a cohort shares a capture, so a missing call is a reference call.
+    every SG in a cohort shares a capture, so a missing call is a reference call. As in cpg-flow-gcnv, these are
+    three tasks (`MERGE_VCFS`, `UPDATE_VCF_ATTRIBUTES` in `cpg_container`, `INDEX_VCF`), as the bcftools image has
+    no Python; the multi-cohort merge is the same subworkflow.
 
 ### 4. Cross-cohort outputs
 
@@ -236,7 +243,8 @@ overwrite: false`. There is no `output {}` block, because workflow outputs can o
 ### 6. Registration (`REGISTER_*`)
 
 Registration happens in a process that calls `python3 -m cpg_utils.metamist_registration`. That process first polls
-until the published file exists, because `publishDir` copies asynchronously.
+until the published file exists, because `publishDir` copies asynchronously. Its `--meta` takes `key=value` strings
+only, so `qc_failures` is a JSON string (`{"CPG1":"EXCESSIVE_NUMBER_OF_EVENTS"}`) and `cohorts` comma-separated.
 
 | type                 | project                 | output           | secondary files | linked to                         | meta                                                                    |
 |----------------------|-------------------------|------------------|-----------------|-----------------------------------|-------------------------------------------------------------------------|
@@ -342,10 +350,38 @@ These were not settled in design. The current plan for each:
   seqr's loader defines what it takes for gCNV, the plan is none: the dataset CNV VCF uses SG IDs.
 - **Joint segmentation across hierarchical blocks** uses the whole cohort's inferred-sex pedigree for each block, as
   cpg-flow-gcnv did.
+- **The inferred sex goes into the PED's phenotype column.** cpg-flow-gcnv's `upgrade_ped_with_inferred_sex.py`
+  writes it to `l_list[5]`, the sixth (phenotype) column, so `JointGermlineCNVSegmentation` actually gets Metamist's
+  reported sex, and the inferred sex as a phenotype. The port keeps this, for faithfulness and because sex `0`
+  (the aneuploid SGs') may not be accepted by `JointGermlineCNVSegmentation`. Fixing it is a one-character change
+  (`l_list[4]`) plus its unit test, once GATK's handling of sex `0` is checked.
 
 ## Implementation status (2026-12-16)
 
-Design only. Nothing is implemented. Before the first real run, beyond the implementation itself:
+Implemented in pieces, each handing off here.
+
+**Piece 1 (done):** the Python scripts and the Nextflow pipeline, with their tests.
+
+- `bin/build_samplesheet.py`, `bin/upgrade_ped_with_inferred_sex.py`, `bin/update_vcf_attributes.py` and
+  `bin/create_cohort_vcf_analyses.py`, each with tests in `test/` (36 passing; ruff clean).
+- `main.nf`, `nextflow.config`, `conf/base.config`, `modules/local/*`, `subworkflows/local/{gcnv,merge_vcfs}`.
+  `nextflow lint` is clean. Retry sizing reads `task.previousTrace.get('exit')`: an OOM or VM fault moves to the
+  second machine size, and any other failure stays on the first.
+- `test/test_nextflow_stub.py`: the stub suite described under Testing. The first case (the full happy path) passes.
+  When piece 1 stopped, the rest of the suite had been run but its results not yet reviewed. Piece 2 starts by
+  running `uv run pytest test/test_nextflow_stub.py` and fixing what fails.
+
+**Piece 2 (to do):** the image, CI and docs.
+
+- `Dockerfile`, `.dockerignore`, `test/check_image.sh` and `test/test_versions.py`, as in nf-mitoreport (Python
+  3.13, uv.lock, `ENV VERSION=0.1.0`, image `nf-gcnv`). `check_image.sh` runs each `bin/` script's `--help`, and
+  imports `cpg_utils.existence_checks` and `cpg_utils.metamist_registration`. `.github/workflows/get_version.py` is
+  already copied over.
+- `.github/workflows/`: lint (ruff), test (pytest with Nextflow 26.10.3, then `nextflow lint main.nf modules
+  subworkflows`, then the image build and `check_image.sh`), and nf-mitoreport's build-and-deploy workflows.
+- `README.md`: how to launch a run, with `cohort_captures` in a params file.
+
+**Before the first real run:**
 
 1. Create the `gcnv_cohort_vcf` and `single_dataset_cnv` analysis types in Metamist.
 2. Run `create_cohort_vcf_analyses.py` over the cohorts cpg-flow-gcnv has already called, with their captures.
