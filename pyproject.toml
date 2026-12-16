@@ -1,0 +1,39 @@
+[project]
+name = 'nf-gcnv'
+description = 'Nextflow GATK-gCNV pipeline for exome cohorts, driven by Metamist cohorts'
+readme = 'README.md'
+# the scripts run on cpg_container's (nf_base's) Python 3.11, so .python-version pins the tests to it
+requires-python = '>=3.11'
+version = '0.1.0'
+license = { file = 'LICENSE' }
+# bin/ scripts. In the pipeline they run in cpg_container (nf_base), which has cpg-utils >= 5.9.0 and metamist
+dependencies = ['cpg-utils>=5.9.0', 'metamist>=7.13.0']
+
+[dependency-groups]
+dev = ['pytest', 'ruff']
+
+[tool.uv]
+# not an installable package: Nextflow puts bin/ on PATH
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ['test']
+pythonpath = ['bin']
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ['.venv', 'work', 'results']
+
+[tool.ruff.format]
+indent-style = 'space'
+quote-style = 'single'
+
+[tool.ruff.lint]
+select = ['A', 'B', 'C', 'E', 'F', 'G', 'I', 'N', 'Q', 'S', 'W', 'ARG', 'BLE', 'ERA', 'PIE', 'PL', 'RET', 'RUF', 'SIM', 'UP']
+ignore = ['G004'] # f-strings in log calls
+
+[tool.ruff.lint.per-file-ignores]
+'test/*' = ['S101', 'PLR2004', 'S603', 'S607']
+
+[tool.ruff.lint.flake8-quotes]
+inline-quotes = 'single'
