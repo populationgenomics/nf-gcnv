@@ -27,7 +27,8 @@ process JOINT_SEGMENTATION {
     """
 
     stub:
-    def inputs = (vcfs instanceof List ? vcfs : [vcfs]).collect { vcf -> vcf.name }
+    // the -V arguments the script would pass, in order
+    def inputs = (vcfs instanceof List ? vcfs : [vcfs]).collect { vcf -> "${vcf}" }
     """
     printf '%s\\n' ${inputs.join(' ')} > ${name}.vcf.gz
     touch ${name}.vcf.gz.tbi

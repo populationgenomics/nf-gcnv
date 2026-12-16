@@ -37,6 +37,7 @@ Terms are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions are recorded in [a
 | `force_stages`, `check_expected_outputs`                                                      | no force: an output is redone by deleting it and its analysis (ADR 0001)                                      |
 | QC status: an SG with no (passing) non-reference segments gets an empty count, so `EXCESSIVE_*` | counts start at 0, so such an SG is `PASS`                                                                  |
 | cohort merge in Metamist's SG order                                                           | in sorted SG order, as every other per-cohort step                                                            |
+| the inferred sex written to the PED's phenotype column, so segmentation got the reported sex  | written to the sex column, so `JointGermlineCNVSegmentation` gets the inferred sex (`0` for aneuploid SGs)    |
 
 ## Scope of a run
 
@@ -178,8 +179,9 @@ The same as cpg-flow-gcnv's stages from `PrepareIntervals` to `FastCombineGCNVs`
    CRAM's own reference, then bgzip and `IndexFeatureFile`.
 3. **Ploidy,** per cohort, with read counts in the cohort's sorted SG order: `FilterIntervals`, then
    `DetermineGermlineContigPloidy` with `contig_ploidy_priors`.
-4. **Inferred-sex pedigree:** `upgrade_ped_with_inferred_sex.py` over the ploidy calls and the cohort's PED. An SG
-   whose X and Y ploidy isn't cleanly 2/0 or 1/1 gets sex `0`, and is listed as aneuploid.
+4. **Inferred-sex pedigree:** `upgrade_ped_with_inferred_sex.py` over the ploidy calls and the cohort's PED. Each
+   SG's sex column is replaced by its inferred sex. An SG whose X and Y ploidy isn't cleanly 2/0 or 1/1 gets sex `0`,
+   and is listed as aneuploid.
 5. **GermlineCNVCaller,** one task per entry in `interval_shards`, `--run-mode COHORT`, over the filtered intervals
    with the ploidy calls.
 6. **Postprocess calls,** per SG, by its index in the sorted SG order: `PostprocessGermlineCNVCalls` over every
@@ -350,40 +352,44 @@ These were not settled in design. The current plan for each:
   seqr's loader defines what it takes for gCNV, the plan is none: the dataset CNV VCF uses SG IDs.
 - **Joint segmentation across hierarchical blocks** uses the whole cohort's inferred-sex pedigree for each block, as
   cpg-flow-gcnv did.
-- **The inferred sex goes into the PED's phenotype column.** cpg-flow-gcnv's `upgrade_ped_with_inferred_sex.py`
-  writes it to `l_list[5]`, the sixth (phenotype) column, so `JointGermlineCNVSegmentation` actually gets Metamist's
-  reported sex, and the inferred sex as a phenotype. The port keeps this, for faithfulness and because sex `0`
-  (the aneuploid SGs') may not be accepted by `JointGermlineCNVSegmentation`. Fixing it is a one-character change
-  (`l_list[4]`) plus its unit test, once GATK's handling of sex `0` is checked.
+- **Sex `0` in the inferred-sex pedigree.** The inferred sex now goes into the PED's sex column (cpg-flow-gcnv put
+  it in the phenotype column), so the aneuploid SGs reach `JointGermlineCNVSegmentation` with sex `0`. Whether GATK
+  accepts that, and what it then does with their chrX and chrY, is unchecked. The first test run will show it (see
+  "Before the first real run"). If it doesn't, the fallback is the reported sex for those SGs.
 
 ## Implementation status (2026-12-16)
 
-Implemented in pieces, each handing off here.
+Implemented in two pieces. Both are done.
 
-**Piece 1 (done):** the Python scripts and the Nextflow pipeline, with their tests.
+**Piece 1:** the Python scripts and the Nextflow pipeline, with their tests.
 
 - `bin/build_samplesheet.py`, `bin/upgrade_ped_with_inferred_sex.py`, `bin/update_vcf_attributes.py` and
-  `bin/create_cohort_vcf_analyses.py`, each with tests in `test/` (36 passing; ruff clean).
+  `bin/create_cohort_vcf_analyses.py`, each with tests in `test/`.
 - `main.nf`, `nextflow.config`, `conf/base.config`, `modules/local/*`, `subworkflows/local/{gcnv,merge_vcfs}`.
-  `nextflow lint` is clean. Retry sizing reads `task.previousTrace.get('exit')`: an OOM or VM fault moves to the
-  second machine size, and any other failure stays on the first.
-- `test/test_nextflow_stub.py`: the stub suite described under Testing. The first case (the full happy path) passes.
-  When piece 1 stopped, the rest of the suite had been run but its results not yet reviewed. Piece 2 starts by
-  running `uv run pytest test/test_nextflow_stub.py` and fixing what fails.
+  Retry sizing reads `task.previousTrace.get('exit')`: an OOM or VM fault moves to the second machine size, and any
+  other failure stays on the first.
+- `test/test_nextflow_stub.py`: the stub suite described under Testing.
 
-**Piece 2 (to do):** the image, CI and docs.
+**Piece 2:** the stub suite fixed, the image, CI and docs.
 
-- `Dockerfile`, `.dockerignore`, `test/check_image.sh` and `test/test_versions.py`, as in nf-mitoreport (Python
-  3.13, uv.lock, `ENV VERSION=0.1.0`, image `nf-gcnv`). `check_image.sh` runs each `bin/` script's `--help`, and
-  imports `cpg_utils.existence_checks` and `cpg_utils.metamist_registration`. `.github/workflows/get_version.py` is
-  already copied over.
-- `.github/workflows/`: lint (ruff), test (pytest with Nextflow 26.10.3, then `nextflow lint main.nf modules
-  subworkflows`, then the image build and `check_image.sh`), and nf-mitoreport's build-and-deploy workflows.
-- `README.md`: how to launch a run, with `cohort_captures` in a params file.
+- The joint segmentation stub now records its `-V` arguments as the script passes them (`vcfs/<name>`), and the two
+  segmentation tests expect that.
+- The inferred sex goes into the PED's sex column (see "Changes from cpg-flow-gcnv" and "Open questions").
+- `Dockerfile`, `.dockerignore`, `test/check_image.sh` (each script's `--help`, the registration imports, `ps`, `tar`,
+  and `update_vcf_attributes.py` on a two-row VCF) and `test/test_versions.py`, as in nf-mitoreport.
+- `.github/workflows/`: `lint.yaml`, `test.yaml` (pytest with Nextflow 26.10.3, `nextflow lint`, then the image
+  build and `check_image.sh`), `build_deploy_main.yaml` and `dev_auto_build.yaml`, as in nf-mitoreport.
+- `README.md`.
+
+State at handoff: all 73 tests pass (40 unit, 33 stub), ruff is clean, and `nextflow lint` is clean. The image
+wasn't built locally, because no Docker daemon was running. Its first build is CI's. `check_image.sh`'s VCF check was
+run outside the image and gives the expected row.
 
 **Before the first real run:**
 
 1. Create the `gcnv_cohort_vcf` and `single_dataset_cnv` analysis types in Metamist.
 2. Run `create_cohort_vcf_analyses.py` over the cohorts cpg-flow-gcnv has already called, with their captures.
-3. Run at the test access level on a small cohort with a known capture, and compare its cohort VCF with
-   cpg-flow-gcnv's for the same cohort.
+3. Run at the test access level on a small cohort with a known capture, and include an SG that is aneuploid, or
+   named in `aneuploid_samples`, so that sex `0` reaches `JointGermlineCNVSegmentation`. Compare the cohort VCF with
+   cpg-flow-gcnv's for the same cohort. Differences are expected on chrX and chrY, where segmentation now gets the
+   inferred sex, and for aneuploid SGs, which are now trimmed in the first run.

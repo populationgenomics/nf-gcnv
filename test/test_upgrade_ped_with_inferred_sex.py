@@ -32,11 +32,11 @@ def test_the_ped_and_aneuploid_sgs_are_written(tmp_path):
 
     main(str(ped), str(tmp_path / 'new.ped'), str(tmp_path / 'aneuploid.txt'), str(calls), ['CPG2', 'CPG9'])
 
-    # cpg-flow-gcnv writes the inferred sex to the sixth column (the phenotype), and keeps the reported sex
+    # the inferred sex replaces the reported sex (fifth column), and the phenotype is kept, unlike cpg-flow-gcnv
     assert (tmp_path / 'new.ped').read_text().splitlines() == [
-        '11\tCPG1\t0\tCPG2\t2\t1',
-        '11\tCPG2\t0\t0\t2\t2',
-        'P3\tCPG3\t0\t0\t1\t0',
+        '11\tCPG1\t0\tCPG2\t1\t2',
+        '11\tCPG2\t0\t0\t2\t1',
+        'P3\tCPG3\t0\t0\t0\t0',
     ]
     # CPG3 detected, CPG2 named; CPG9 is named but isn't in the cohort
     assert (tmp_path / 'aneuploid.txt').read_text() == 'CPG2\nCPG3\n'

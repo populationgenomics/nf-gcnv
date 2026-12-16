@@ -61,9 +61,8 @@ def wrangle_genotypes(ploidy_folder: str) -> tuple[dict[str, str], set[str]]:
 
 def update_pedigree(original_ped: str, new_ped: str, new_sexes: dict[str, str]) -> None:
     """
-    Rewrites the PED with each SG's inferred sex. As in cpg-flow-gcnv, it's written to the sixth column, which in a
-    PED is the phenotype, so the sex column keeps the reported sex. Kept for a faithful port (docs/DESIGN.md, "Open
-    questions").
+    Rewrites the PED with each SG's inferred sex, in the sex (fifth) column; the phenotype is kept. cpg-flow-gcnv
+    wrote it to the sixth (phenotype) column, keeping the reported sex (docs/DESIGN.md, "Changes from cpg-flow-gcnv").
     """
     with open(original_ped) as handle, open(new_ped, 'w') as out_handle:
         for line in handle:

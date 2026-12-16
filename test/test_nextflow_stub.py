@@ -283,8 +283,8 @@ def test_aneuploid_sgs_detected_or_named_are_trimmed_before_joint_segmentation(r
     assert (cohort_dir(out, 'COH2') / 'aneuploid_sgs.txt').read_text() == 'CPG4\n'
     # joint segmentation reads the trimmed VCF for them, and the untrimmed one for the rest, in SG order
     for cohort_id, expected in [
-        ('COH1', ['CPG1.segments.vcf.gz', 'CPG2.segments.vcf.bgz', 'CPG3.segments.vcf.gz']),
-        ('COH2', ['CPG4.segments.vcf.bgz', 'CPG5.segments.vcf.gz']),
+        ('COH1', ['vcfs/CPG1.segments.vcf.gz', 'vcfs/CPG2.segments.vcf.bgz', 'vcfs/CPG3.segments.vcf.gz']),
+        ('COH2', ['vcfs/CPG4.segments.vcf.bgz', 'vcfs/CPG5.segments.vcf.gz']),
     ]:
         clustered = task_dir(tasks, tmp_path, f'GCNV:JOINT_SEGMENTATION ({cohort_id} clustered)') / 'clustered.vcf.gz'
         assert clustered.read_text().split() == expected
@@ -298,9 +298,9 @@ def test_a_cohort_larger_than_a_block_is_segmented_in_blocks(run, tmp_path):
     assert result.returncode == 0, console(result)
     assert tags(tasks, 'SEGMENT_BLOCK') == {'COH1 block_0', 'COH1 block_1'}
     block = task_dir(tasks, tmp_path, 'GCNV:SEGMENT_BLOCK (COH1 block_0)') / 'block_0.vcf.gz'
-    assert block.read_text().split() == ['CPG1.segments.vcf.gz', 'CPG2.segments.vcf.bgz']
+    assert block.read_text().split() == ['vcfs/CPG1.segments.vcf.gz', 'vcfs/CPG2.segments.vcf.bgz']
     clustered = task_dir(tasks, tmp_path, 'GCNV:JOINT_SEGMENTATION (COH1 clustered)') / 'clustered.vcf.gz'
-    assert clustered.read_text().split() == ['block_0.vcf.gz', 'block_1.vcf.gz']
+    assert clustered.read_text().split() == ['vcfs/block_0.vcf.gz', 'vcfs/block_1.vcf.gz']
     # COH2 fits in one block
     assert tags(tasks, 'JOINT_SEGMENTATION') == {'COH1 clustered', 'COH2 clustered'}
 
@@ -397,7 +397,8 @@ def test_a_failed_cohort_is_dropped_and_holds_back_the_cross_cohort_outputs(run,
 
 
 def test_a_failed_dataset_split_drops_only_that_dataset(run, tmp_path):
-    result, out, tasks = run('-c', inject(tmp_path, 'fail.config', {'SPLIT_BY_DATASET': "meta.id == 'ds'"}), '--register', 'true')  # fmt: skip
+    fail = inject(tmp_path, 'fail.config', {'SPLIT_BY_DATASET': "meta.id == 'ds'"})
+    result, out, tasks = run('-c', fail, '--register', 'true')
     assert result.returncode == 0, console(result)
     assert tags(tasks, 'REGISTER_MULTICOHORT') == {HASH}
     assert tags(tasks, 'REGISTER_DATASET_VCF') == {OTHER}
@@ -558,16 +559,17 @@ def test_invalid_params_fail_early(run, args, message):
 
 
 @pytest.mark.parametrize(
-    ('sheet', 'columns', 'changes', 'message'),
+    ('sheet', 'changes', 'message'),
     [
-        ('samplesheet.tsv', COLUMNS, {'COH1': {'cram_ref': ''}}, 'CPG1: a row needs cram, and cram_ref'),
-        ('cohorts.tsv', COHORT_COLUMNS, {'COH3': {'cohort_vcf': ''}}, "COH3: a done cohort's row needs cohort_vcf"),
-        ('cohorts.tsv', COHORT_COLUMNS, {'COH2': {'kind': 'skip'}}, "Unknown kind 'skip' for COH2, expected train"),
-        ('cohorts.tsv', COHORT_COLUMNS, {'COH1': {'sg_count': '4'}}, 'COH1: the sample sheet has 3 SGs for it'),
-        ('datasets.tsv', DATASET_COLUMNS, {'other': {'dataset': 'third'}}, 'datasets.tsv must have a row for each'),
+        ('samplesheet.tsv', {'COH1': {'cram_ref': ''}}, 'CPG1: a row needs cram, and cram_ref'),
+        ('cohorts.tsv', {'COH3': {'cohort_vcf': ''}}, "COH3: a done cohort's row needs cohort_vcf"),
+        ('cohorts.tsv', {'COH2': {'kind': 'skip'}}, "Unknown kind 'skip' for COH2, expected train"),
+        ('cohorts.tsv', {'COH1': {'sg_count': '4'}}, 'COH1: the sample sheet has 3 SGs for it'),
+        ('datasets.tsv', {'other': {'dataset': 'third'}}, 'datasets.tsv must have a row for each'),
     ],
 )
-def test_a_bad_sheet_fails_before_any_work(run, tmp_path, sheet, columns, changes, message):
+def test_a_bad_sheet_fails_before_any_work(run, tmp_path, sheet, changes, message):
+    columns = {'samplesheet.tsv': COLUMNS, 'cohorts.tsv': COHORT_COLUMNS, 'datasets.tsv': DATASET_COLUMNS}[sheet]
     if sheet == 'samplesheet.tsv':
         # by the first SG of the cohort
         path = tmp_path / 'sheet' / sheet
